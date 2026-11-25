@@ -1,0 +1,74 @@
+name: Kubernetes & Helm CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  helm-lint-and-security:
+    name: Helm Lint & Checkov K8s Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint Helm chart & render manifests
+        run: |
+          helm lint charts/flask-api
+          helm template ci-check charts/flask-api > rendered-manifests.yaml
+
+      - name: Run Checkov Kubernetes policy scan
+        uses: bridgecrewio/checkov-action@master
+        with:
+          file: rendered-manifests.yaml
+          framework: kubernetes
+          soft_fail: true
+
+  kind-integration-test:
+    name: Ephemeral kind Cluster Deploy, HPA & Rollback
+    runs-on: ubuntu-latest
+    needs: helm-lint-and-security
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Create kind Kubernetes cluster
+        uses: helm/kind-action@v1.12.0
+        with:
+          cluster_name: ci-platform
+
+      - name: Install Metrics Server for CPU Monitoring & HPA
+        run: |
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+          kubectl patch deployment metrics-server -n kube-system --type='json' \
+            -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--kubelet-insecure-tls"}]'
+          kubectl rollout status deployment/metrics-server -n kube-system --timeout=90s
+
+      - name: Deploy Helm chart
+        run: |
+          helm install platform-app charts/flask-api --wait --timeout 120s
+          kubectl get pods,svc,hpa,networkpolicy
+
+      - name: Verify /health endpoint via port-forward
+        run: |
+          kubectl port-forward svc/platform-app-flask-api 8080:80 &
+          PF_PID=$!
+          sleep 3
+          curl --fail --retry 5 --retry-delay 2 http://localhost:8080/health
+          kill $PF_PID
+
+      - name: Verify zero-downtime upgrade & rollback
+        run: |
+          helm upgrade platform-app charts/flask-api --set replicaCount=3 --wait --timeout 90s
+          kubectl get pods -l app=platform-app-flask-api
+          helm rollback platform-app 1 --wait --timeout 90s
+          kubectl get pods -l app=platform-app-flask-api

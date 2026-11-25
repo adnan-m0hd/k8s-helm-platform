@@ -31,6 +31,8 @@ demo-flask-api   Deployment/demo-flask-api   cpu: 306%/50%  2         5         
 demo-flask-api   Deployment/demo-flask-api   cpu: 200%/50%  2         5         5          21m
 
 
+<img width="872" height="159" alt="image" src="https://github.com/user-attachments/assets/22bc4364-760e-4d55-ab2a-3a4a95746804" />
+
 
 Run Locally
 

@@ -2,7 +2,7 @@ name: Kubernetes & Helm CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
     branches: [main]
 
@@ -41,10 +41,17 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@v4
 
-      - name: Create kind Kubernetes cluster
+      - name: Create kind Kubernetes cluster (default CNI disabled)
         uses: helm/kind-action@v1.12.0
         with:
           cluster_name: ci-platform
+          config: kind-config.yaml
+
+      - name: Install Calico CNI for NetworkPolicy enforcement
+        run: |
+          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.2/manifests/calico.yaml
+          kubectl rollout status daemonset/calico-node -n kube-system --timeout=180s
+          kubectl rollout status deployment/calico-kube-controllers -n kube-system --timeout=180s
 
       - name: Install Metrics Server for CPU Monitoring & HPA
         run: |
@@ -57,6 +64,28 @@ jobs:
         run: |
           helm install platform-app charts/flask-api --wait --timeout 120s
           kubectl get pods,svc,hpa,networkpolicy
+
+      - name: Verify NetworkPolicy enforcement (allowed vs denied pod)
+        run: |
+          kubectl run allowed-client --image=curlimages/curl:8.10.1 --restart=Never \
+            --labels="access=platform-app-flask-api" \
+            --command -- sleep 300
+          kubectl run denied-client --image=curlimages/curl:8.10.1 --restart=Never \
+            --command -- sleep 300
+          kubectl wait --for=condition=Ready pod/allowed-client pod/denied-client --timeout=90s
+
+          echo "Testing ALLOWED pod (expect HTTP 200)..."
+          kubectl exec allowed-client -- curl --fail --max-time 5 http://platform-app-flask-api/health
+
+          echo "Testing DENIED pod (expect timeout/failure)..."
+          if kubectl exec denied-client -- curl --fail --max-time 4 http://platform-app-flask-api/health; then
+            echo "ERROR: Denied pod reached platform-app-flask-api despite NetworkPolicy!"
+            exit 1
+          else
+            echo "SUCCESS: Denied pod blocked by NetworkPolicy."
+          fi
+
+          kubectl delete pod allowed-client denied-client --ignore-not-found
 
       - name: Verify /health endpoint via port-forward
         run: |

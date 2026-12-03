@@ -1,4 +1,4 @@
-$yaml = @"
+
 name: Kubernetes & Helm CI
 
 on:

@@ -1,8 +1,9 @@
+@"
 name: Kubernetes & Helm CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
     branches: [main]
 
@@ -19,10 +20,11 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@v4
 
-      - name: Lint Helm chart & render manifests
+      - name: Lint Helm chart & render manifests (local + CI modes)
         run: |
           helm lint charts/flask-api
-          helm template ci-check charts/flask-api > rendered-manifests.yaml
+          helm lint charts/flask-api --set llm.enabled=false
+          helm template ci-check charts/flask-api --set llm.enabled=false > rendered-manifests.yaml
 
       - name: Run Checkov Kubernetes policy scan
         uses: bridgecrewio/checkov-action@master
@@ -32,7 +34,7 @@ jobs:
           soft_fail: true
 
   kind-integration-test:
-    name: Ephemeral kind Cluster Deploy, HPA & Rollback
+    name: Ephemeral kind Cluster Deploy, NetworkPolicy, RAG & Rollback
     runs-on: ubuntu-latest
     needs: helm-lint-and-security
     steps:
@@ -41,10 +43,25 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@v4
 
-      - name: Create kind Kubernetes cluster
+      - name: Build local Flask RAG image
+        run: |
+          docker build -t flask-rag-api:ci ./app
+
+      - name: Create kind Kubernetes cluster (default CNI disabled)
         uses: helm/kind-action@v1.12.0
         with:
           cluster_name: ci-platform
+          config: kind-config.yaml
+
+      - name: Load local Flask RAG image into kind
+        run: |
+          kind load docker-image flask-rag-api:ci --name ci-platform
+
+      - name: Install Calico CNI for NetworkPolicy enforcement
+        run: |
+          kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.28.2/manifests/calico.yaml
+          kubectl rollout status daemonset/calico-node -n kube-system --timeout=180s
+          kubectl rollout status deployment/calico-kube-controllers -n kube-system --timeout=180s
 
       - name: Install Metrics Server for CPU Monitoring & HPA
         run: |
@@ -53,22 +70,72 @@ jobs:
             -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--kubelet-insecure-tls"}]'
           kubectl rollout status deployment/metrics-server -n kube-system --timeout=90s
 
-      - name: Deploy Helm chart
+      - name: Deploy Helm chart (CI LLM stub mode)
         run: |
-          helm install platform-app charts/flask-api --wait --timeout 120s
+          helm install platform-app charts/flask-api \
+            --set llm.enabled=false \
+            --set image.repository=flask-rag-api \
+            --set image.tag=ci \
+            --wait --timeout 120s
           kubectl get pods,svc,hpa,networkpolicy
 
-      - name: Verify /health endpoint via port-forward
+      - name: Verify NetworkPolicy enforcement (API & LLM isolation)
+        run: |
+          kubectl run allowed-client --image=curlimages/curl:8.10.1 --restart=Never \
+            --labels="access=platform-app-flask-api" \
+            --command -- sleep 300
+          kubectl run denied-client --image=curlimages/curl:8.10.1 --restart=Never \
+            --command -- sleep 300
+          kubectl wait --for=condition=Ready pod/allowed-client pod/denied-client --timeout=90s
+
+          echo "1. Allowed pod -> flask-api /health (expect 200)..."
+          kubectl exec allowed-client -- curl --fail --max-time 5 http://platform-app-flask-api/health
+
+          echo "2. Denied pod -> flask-api /health (expect blocked)..."
+          if kubectl exec denied-client -- curl --fail --max-time 4 http://platform-app-flask-api/health; then
+            echo "ERROR: Denied pod reached platform-app-flask-api!"
+            exit 1
+          fi
+
+          echo "3. Allowed-client pod -> LLM service directly (expect blocked; only flask-api allowed)..."
+          if kubectl exec allowed-client -- curl --fail --max-time 4 http://platform-app-llm:11434/api/tags; then
+            echo "ERROR: Non-API pod reached platform-app-llm directly!"
+            exit 1
+          fi
+
+          echo "SUCCESS: Both API and LLM NetworkPolicies enforced."
+          kubectl delete pod allowed-client denied-client --ignore-not-found
+
+      - name: Verify /health and /ask RAG endpoints via port-forward
         run: |
           kubectl port-forward svc/platform-app-flask-api 8080:80 &
           PF_PID=$!
           sleep 3
           curl --fail --retry 5 --retry-delay 2 http://localhost:8080/health
+
+          echo "Testing matched runbook query..."
+          RESP=$(curl --fail -s -X POST http://localhost:8080/ask \
+            -H "Content-Type: application/json" \
+            -d '{"question":"How do I debug a pod in CrashLoopBackOff?"}')
+          echo "$RESP"
+          echo "$RESP" | grep -q "crashloopbackoff.md"
+
+          echo "Testing unmatched query guardrail..."
+          UNMATCHED=$(curl --fail -s -X POST http://localhost:8080/ask \
+            -H "Content-Type: application/json" \
+            -d '{"question":"What is the weather in Tokyo?"}')
+          echo "$UNMATCHED"
+          echo "$UNMATCHED" | grep -q "No relevant runbook found"
           kill $PF_PID
 
       - name: Verify zero-downtime upgrade & rollback
         run: |
-          helm upgrade platform-app charts/flask-api --set replicaCount=3 --wait --timeout 90s
+          helm upgrade platform-app charts/flask-api \
+            --set llm.enabled=false \
+            --set image.repository=flask-rag-api \
+            --set image.tag=ci \
+            --set replicaCount=3 --wait --timeout 90s
           kubectl get pods -l app=platform-app-flask-api
           helm rollback platform-app 1 --wait --timeout 90s
           kubectl get pods -l app=platform-app-flask-api
+"@ | Set-Content -Path .github\workflows\k8s-ci.yml -Encoding UTF8

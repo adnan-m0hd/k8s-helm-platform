@@ -1,4 +1,4 @@
-{{- if .Values.networkPolicy.enabled }}
+﻿{{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -24,4 +24,64 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app: {{ .Release.Name }}-llm
+      ports:
+        - protocol: TCP
+          port: {{ .Values.llm.port }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-llm-policy
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ .Release.Name }}-llm
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: {{ .Release.Name }}-flask-api
+      ports:
+        - protocol: TCP
+          port: {{ .Values.llm.port }}
+  # Zero egress during normal operation: model pod cannot initiate outbound traffic
+  egress: []
+{{- if .Values.llm.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-ollama-pull-policy
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ .Release.Name }}-ollama-pull
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app: {{ .Release.Name }}-llm
+      ports:
+        - protocol: TCP
+          port: {{ .Values.llm.port }}
+    - ports:
+        - protocol: TCP
+          port: 443
+{{- end }}
 {{- end }}

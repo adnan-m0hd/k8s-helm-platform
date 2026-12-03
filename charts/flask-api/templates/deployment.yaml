@@ -1,4 +1,4 @@
-apiVersion: apps/v1
+﻿apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}-flask-api
@@ -32,6 +32,14 @@ spec:
               value: "{{ .Values.service.targetPort }}"
             - name: APP_VERSION
               value: "{{ .Values.image.tag }}"
+            - name: LLM_URL
+              value: "http://{{ .Release.Name }}-llm:{{ .Values.llm.port }}/api/generate"
+            - name: LLM_MODEL
+              value: "{{ .Values.llm.model }}"
+            - name: LLM_TIMEOUT_SECONDS
+              value: "{{ .Values.llm.timeoutSeconds }}"
+            - name: LLM_MAX_TOKENS
+              value: "{{ .Values.llm.maxTokens }}"
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           livenessProbe:

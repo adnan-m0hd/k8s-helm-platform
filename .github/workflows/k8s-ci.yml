@@ -1,4 +1,4 @@
-@"
+$yaml = @"
 name: Kubernetes & Helm CI
 
 on:
@@ -138,4 +138,6 @@ jobs:
           kubectl get pods -l app=platform-app-flask-api
           helm rollback platform-app 1 --wait --timeout 90s
           kubectl get pods -l app=platform-app-flask-api
-"@ | Set-Content -Path .github\workflows\k8s-ci.yml -Encoding UTF8
+"@
+
+[System.IO.File]::WriteAllText("$PWD\.github\workflows\k8s-ci.yml", $yaml, (New-Object System.Text.UTF8Encoding($false)))

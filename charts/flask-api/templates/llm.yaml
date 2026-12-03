@@ -1,4 +1,4 @@
-﻿{{- if .Values.llm.enabled }}
+{{- if .Values.llm.enabled }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

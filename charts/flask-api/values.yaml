@@ -45,8 +45,8 @@ llm:
   enabled: true
   port: 11434
   model: "qwen2.5:1.5b"
-  timeoutSeconds: "45"
-  maxTokens: "160"
+  timeoutSeconds: "120"
+  maxTokens: "120"
   ollama:
     image:
       repository: ollama/ollama

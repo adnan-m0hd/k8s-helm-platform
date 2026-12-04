@@ -1,0 +1,229 @@
+{{- if .Values.llm.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-ollama-models
+  labels:
+    app: {{ .Release.Name }}-llm
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.llm.ollama.storage.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-llm
+  labels:
+    app: {{ .Release.Name }}-llm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-llm
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-llm
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: ollama
+          image: "{{ .Values.llm.ollama.image.repository }}:{{ .Values.llm.ollama.image.tag }}"
+          imagePullPolicy: {{ .Values.llm.ollama.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.llm.port }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: OLLAMA_MODELS
+              value: /models
+            - name: OLLAMA_HOST
+              value: "0.0.0.0:{{ .Values.llm.port }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          startupProbe:
+            httpGet:
+              path: /api/tags
+              port: {{ .Values.llm.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /api/tags
+              port: {{ .Values.llm.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/tags
+              port: {{ .Values.llm.port }}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.llm.ollama.resources | nindent 12 }}
+          volumeMounts:
+            - name: models-pvc
+              mountPath: /models
+            - name: tmp-dir
+              mountPath: /tmp
+      volumes:
+        - name: models-pvc
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-ollama-models
+        - name: tmp-dir
+          emptyDir: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-ollama-pull
+  labels:
+    app: {{ .Release.Name }}-ollama-pull
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-ollama-pull
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: pull-model
+          image: "{{ .Values.llm.ollama.image.repository }}:{{ .Values.llm.ollama.image.tag }}"
+          imagePullPolicy: {{ .Values.llm.ollama.image.pullPolicy }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: OLLAMA_HOST
+              value: "http://{{ .Release.Name }}-llm:{{ .Values.llm.port }}"
+          command: ["ollama", "pull", "{{ .Values.llm.model }}"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: tmp-dir
+              mountPath: /tmp
+      volumes:
+        - name: tmp-dir
+          emptyDir: {}
+{{- else }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-llm
+  labels:
+    app: {{ .Release.Name }}-llm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-llm
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-llm
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: llm-stub
+          image: "{{ .Values.llm.stub.image.repository }}:{{ .Values.llm.stub.image.tag }}"
+          imagePullPolicy: {{ .Values.llm.stub.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.llm.port }}
+          command:
+            - python
+            - -c
+            - |
+              import json
+              from http.server import BaseHTTPRequestHandler, HTTPServer
+
+              class Handler(BaseHTTPRequestHandler):
+                  def do_GET(self):
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.end_headers()
+                      self.wfile.write(b'{"models":[{"name":"stub"}]}')
+
+                  def do_POST(self):
+                      length = int(self.headers.get("Content-Length", 0))
+                      _ = self.rfile.read(length)
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.end_headers()
+                      body = json.dumps({
+                          "response": "Stubbed SRE answer: inspect kubectl logs <pod-name> --previous and verify probes.",
+                          "done": True
+                      }).encode("utf-8")
+                      self.wfile.write(body)
+
+                  def log_message(self, format, *args):
+                      return
+
+              HTTPServer(("0.0.0.0", {{ .Values.llm.port }}), Handler).serve_forever()
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          readinessProbe:
+            httpGet:
+              path: /api/tags
+              port: {{ .Values.llm.port }}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/tags
+              port: {{ .Values.llm.port }}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.llm.stub.resources | nindent 12 }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-llm
+  labels:
+    app: {{ .Release.Name }}-llm
+spec:
+  type: ClusterIP
+  selector:
+    app: {{ .Release.Name }}-llm
+  ports:
+    - protocol: TCP
+      port: {{ .Values.llm.port }}
+      targetPort: {{ .Values.llm.port }}

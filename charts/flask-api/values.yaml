@@ -1,8 +1,8 @@
 replicaCount: 2
 
 image:
-  repository: ghcr.io/adnan-m0hd/cloudrun-cicd
-  tag: "latest"
+  repository: flask-rag-api
+  tag: "dev"
   pullPolicy: IfNotPresent
 
 service:
@@ -38,3 +38,38 @@ securityContext:
   capabilities:
     drop:
       - ALL
+
+llm:
+  # true = real Ollama server + PVC + model pull Job (local)
+  # false = lightweight canned-response HTTP stub (CI)
+  enabled: true
+  port: 11434
+  model: "qwen2.5:1.5b"
+  timeoutSeconds: "120"
+  maxTokens: "120"
+  ollama:
+    image:
+      repository: ollama/ollama
+      tag: "0.5.4"
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 500m
+        memory: 2Gi
+      limits:
+        cpu: 2000m
+        memory: 4Gi
+    storage:
+      size: 5Gi
+  stub:
+    image:
+      repository: python
+      tag: "3.12-slim"
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 150m
+        memory: 128Mi
